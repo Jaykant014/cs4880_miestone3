@@ -110,7 +110,7 @@
       delegate_to: localhost
       register: alb_info
 
-    - name: Set dynamics facts
+    - name: Set dynamic facts
       ansible.builtin.set_fact:
         database: "{{ hostvars[groups.database[0]].aws_endpoint.address }}"
         load_balancer: "{{ alb_info.load_balancers[0].dns_name }}"
