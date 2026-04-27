@@ -1,0 +1,157 @@
+---
+- name: Base provisioning
+  hosts: all:!database
+  become: true
+
+  tasks:
+    - name: Perform a full distribution upgrade
+      ansible.builtin.apt:
+        # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/apt_module.html
+        upgrade: full
+        autoremove: true # Remove dependencies that are no longer required
+        update_cache: true # Update cache
+        cache_valid_time: 3600 # Update cache only if older than 1 hour (3600 seconds)
+      register: apt_update_status
+    #
+    # - name: Check if a reboot is required
+    #   ansible.builtin.stat:
+    #     # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/stat_module.html
+    #     path: /var/run/reboot-required
+    #     get_checksum: false
+    #   register: reboot_required_file
+    #
+    # - name: Reboot the server if required
+    #   ansible.builtin.reboot:
+    #     # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/reboot_module.html
+    #     post_reboot_delay: 60 # Wait 60 seconds before checking if the host is up
+    #     reboot_timeout: 600 # Timeout after 10 minutes
+    #   when: reboot_required_file.stat.exists or apt_update_status.changed
+
+- name: Configure web servers
+  hosts: web
+  become: true
+  vars:
+    keyring_dir: /etc/apt/keyrings
+    temp_key: /tmp/downloaded_key.gpg.key
+    node_key: "{{ keyring_dir }}/nodesource.gpg"
+    node_major_version: 22
+
+  tasks:
+    - name: Add nodesource repository
+      block:
+        - name: Create directory for apt keyrings
+          ansible.builtin.file:
+            # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/file_module.html
+            path: "{{ keyring_dir }}"
+            state: directory
+            mode: "0755"
+
+        - name: Download the ASCII-armored GPG key
+          ansible.builtin.get_url:
+            # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/get_url_module.html
+            url: https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+            dest: "{{ temp_key }}"
+            mode: "0644"
+          register: download_key
+
+        - name: Dearmor the GPG key to a binary format file
+          ansible.builtin.command:
+            # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/command_module.html
+            cmd: gpg --dearmor -o {{ node_key }} {{ temp_key }}
+            creates: "{{ node_key }}" # Ensures idempotency
+          when:
+            - download_key.changed # noqa: no-handler
+
+        - name: Add the apt repository with the signed-by attribute
+          ansible.builtin.apt_repository:
+            # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/apt_repository_module.html
+            repo: >
+              deb [signed-by={{ node_key }}] https://deb.nodesource.com/node_{{
+              node_major_version }}.x nodistro main
+            state: present
+            filename: nodesource
+            update_cache: true
+
+    - name: Install packages
+      ansible.builtin.apt:
+        pkg:
+          - nodejs
+          - nginx
+          - mysql-client
+
+    - name: Update Nginx config
+      ansible.builtin.lineinfile:
+        # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/lineinfile_module.html
+        path: /etc/nginx/nginx.conf
+        regexp: "# server_names_hash_bucket_size"
+        line: "        server_names_hash_bucket_size 1024;"
+        backup: true
+      notify:
+        - Restart nginx
+
+    - name: Check if ghost-cli is installed
+      ansible.builtin.stat:
+        path: /usr/bin/ghost
+        get_checksum: false
+      register: ghost_installed
+
+    - name: Install ghost-cli
+      community.general.npm:
+        # Ref: https://docs.ansible.com/projects/ansible/latest/collections/community/general/npm_module.html
+        name: ghost-cli
+        version: latest
+        global: true
+      when:
+        - not ghost_installed.stat.exists
+
+  handlers:
+    - name: Restart nginx
+      # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/service_module.html
+      ansible.builtin.service:
+        name: nginx
+        state: restarted
+
+- name: Deploy Ghost
+  hosts: web
+  vars:
+    ghost_dir: /var/www/ghost
+    ghost_config: /etc/nginx/sites-enabled/{{ load_balancer }}.conf
+
+  tasks:
+    - name: Gather information about all ALBs
+      amazon.aws.elb_application_lb_info:
+        region: us-west-2
+      delegate_to: localhost
+      register: alb_info
+
+    - name: Set dynamics facts
+      ansible.builtin.set_fact:
+        database: "{{ hostvars[groups.database[0]].aws_endpoint.address }}"
+        load_balancer: "{{ alb_info.load_balancers[0].dns_name }}"
+
+    - name: Make ghost directory
+      ansible.builtin.file:
+        path: "{{ ghost_dir }}"
+        owner: "{{ ansible_user_id }}"
+        group: "{{ ansible_user_id }}"
+        mode: "0775"
+        state: directory
+      register: make_ghost_directory
+      become: true
+
+    - name: Install ghost
+      ansible.builtin.command:
+        # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/command_module.html
+        cmd: >
+          ghost install --no-prompt --db=mysql --dbname=ghost --dbhost={{
+          database }} --dbuser={{ db_user | default("foo") }} --dbpass={{
+          db_pass | default("foobarbaz") }} --url=http://{{ load_balancer }}
+        chdir: "{{ ghost_dir }}"
+        creates: "{{ ghost_config }}"
+      throttle: 1 # run the installer one host at a time
+
+    - name: Application URL
+      ansible.builtin.debug:
+        msg: For setup, open http://{{ load_balancer }}/ghost in a web browser
+      delegate_to: localhost
+      run_once: true

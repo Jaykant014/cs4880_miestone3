@@ -1,0 +1,27 @@
+---
+- name: Base provisioning
+  hosts: all:!database
+  become: true
+
+  tasks:
+    - name: Perform a full distribution upgrade
+      ansible.builtin.apt:
+        # Ref: https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/apt_module.html
+        upgrade: full
+        autoremove: true # Remove dependencies that are no longer required
+        update_cache: true # Update cache
+        cache_valid_time: 3600 # Update cache only if older than 1 hour (3600 seconds)
+      register: apt_update_status
+
+- name: Configure web servers
+  hosts: web
+  become: true
+
+  tasks:
+
+    # Add your tasks here
+
+    # This task is just a placeholder
+    - name: Message
+      ansible.builtin.debug:
+        msg: "Hello, {{ inventory_hostname }}!"

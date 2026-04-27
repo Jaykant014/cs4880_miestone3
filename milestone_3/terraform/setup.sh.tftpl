@@ -1,0 +1,54 @@
+#!/usr/bin/bash
+
+# Ref: https://docs.ghost.org/install/ubuntu
+
+DATABASE=${database}
+DB_USER=${db_user}
+DB_PASS=${db_pass}
+DOMAIN=${domain}
+
+set -ex
+
+# Update host
+sudo apt-get update
+sudo apt-get upgrade -y
+
+# Download and import the Nodesource GPG key
+sudo apt-get install -y ca-certificates curl gnupg
+sudo mkdir -p /etc/apt/keyrings
+curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+
+# Create deb repository
+NODE_MAJOR=22 # Use a supported version
+echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_$NODE_MAJOR.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list
+
+# Run update and install
+sudo apt-get update
+sudo apt-get install -y nodejs nginx mysql-client
+
+# Update nginx config
+sudo sed -i 's/# server_names_hash_bucket_size 64;/server_names_hash_bucket_size 1024;/' /etc/nginx/nginx.conf
+
+# Install Ghost
+sudo npm install ghost-cli@latest -g
+
+# Create directory
+sudo mkdir -p /var/www/ghost
+
+# Set directory owner
+sudo chown $USER:$USER /var/www/ghost
+
+# Set the correct permissions
+sudo chmod 775 /var/www/ghost
+
+# Then navigate into it
+cd /var/www/ghost
+ghost install --no-prompt --db=mysql --dbhost=$DATABASE --dbname=ghost --dbuser=$DB_USER --dbpass=$DB_PASS --url=http://$DOMAIN
+
+# Patch ghost nginx config
+# sudo sed -i '/server_name/d' /etc/nginx/sites-enabled/$DOMAIN.conf
+# sudo systemctl restart nginx.service
+
+# cp config.production.json{,.bak}
+# cat config.production.json.bak | jq '.imageOptimization = { "resize": false, "srcsets": false }' > config.production.json
+# ghost restart

@@ -1,0 +1,7 @@
+plugin: amazon.aws.aws_ec2
+regions:
+  - us-west-2
+hostvars_prefix: "aws_" # Prevent conflicts with the Ansible reserved name "tags"
+keyed_groups:
+  - key: aws_tags.Type
+    separator: "" # Needed to remove leading '_' from group name

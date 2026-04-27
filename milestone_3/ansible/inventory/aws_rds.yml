@@ -1,0 +1,12 @@
+plugin: amazon.aws.aws_rds
+regions:
+  - us-west-2
+hostvars_prefix: "aws_" # Prevent conflicts with the Ansible reserved name "tags"
+keyed_groups:
+  - key: aws_tags.Type
+    separator: "" # Needed to remove leading '_' from group name
+
+# hostnames:
+#   - aws_endpoint.address # This sets inventory_hostname to the RDS DNS endpoint
+# compose:
+#   ansible_host: aws_endpoint.address # This ensures connectivity uses the endpoint
